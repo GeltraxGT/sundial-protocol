@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sundial Protocol — time from shadows</title>
+<meta name="description" content="In-browser simulation of scheduling by shadow: solar time, equation of time, cloudy gaps, and four timekeeping policies.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23f3e5c3' stroke='%238a6d2f' stroke-width='4'/%3E%3Cpath d='M32 32 L32 12 L44 32 Z' fill='%238a6d2f'/%3E%3Cpath d='M32 32 L50 44' stroke='%23333' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="loading" role="status" aria-live="polite">
+  <div class="loading-dial" aria-hidden="true"></div>
+  <p>Loading the sundial… raising the gnomon, waiting for sun.</p>
+</div>
+
+<header class="masthead">
+  <p class="kicker">Crazy slate 10 · research toy</p>
+  <h1>Sundial Protocol</h1>
+  <p class="lede">Time from shadows. A scheduler that reads the sun instead of a
+  clock — and has to live with clouds, seasons, and the equation of time.</p>
+  <p class="sim-label"><strong>In-browser simulation.</strong> This page mirrors
+  the model in <code>CONTRACT.md</code> with the same policies and scenarios so
+  you can watch the mechanisms; it is illustrative only. The benchmark
+  (<code>bench/results.json</code>, produced by the Python core) is authoritative
+  for every number that matters.</p>
+</header>
+
+<main>
+  <section class="stage" aria-label="Animated sundial">
+    <canvas id="scene" width="960" height="560" tabindex="0"
+      aria-label="Animated sundial. The sun crosses its arc, the gnomon shadow sweeps the dial, and clouds can obscure the reading. Use the controls below, or press space to pause and arrow keys to scrub time."></canvas>
+    <div class="readouts" aria-live="off">
+      <div class="readout"><span class="readout-label">True (mean) time</span>
+        <span class="readout-value" id="true-time">--:--</span></div>
+      <div class="readout"><span class="readout-label" id="inferred-label">Policy believes</span>
+        <span class="readout-value" id="inferred-time">--:--</span></div>
+      <div class="readout"><span class="readout-label">Reading</span>
+        <span class="readout-value" id="reading-state">—</span></div>
+      <div class="readout"><span class="readout-label">Cloud cover</span>
+        <span class="readout-value" id="cloud-state">—</span></div>
+    </div>
+  </section>
+
+  <section class="panel eot" aria-label="Equation of time">
+    <h2>Equation of time</h2>
+    <p id="eot-caption">Apparent solar time runs ahead of or behind mean clock
+    time through the year. The <em>sundial</em> policy corrects for it;
+    <em>sundial_raw</em> does not — that gap is its built-in error.</p>
+    <div class="eot-track" role="img" id="eot-track"
+      aria-label="Equation of time offset bar, from minus seventeen to plus seventeen minutes">
+      <div class="eot-gap" id="eot-gap"></div>
+      <div class="eot-zero"></div>
+      <div class="eot-marker" id="eot-marker" title="Apparent solar time"></div>
+      <span class="eot-end eot-end-left">−17 min</span>
+      <span class="eot-end eot-end-right">+17 min</span>
+      <span class="eot-zero-label">mean time (clock)</span>
+    </div>
+    <p class="eot-value" id="eot-value">—</p>
+  </section>
+
+  <section class="panel controls" aria-label="Simulation controls">
+    <h2>Controls</h2>
+    <div class="control-row">
+      <button id="play" type="button" aria-pressed="true">Pause</button>
+      <button id="step" type="button">Step +10 min</button>
+      <button id="reset" type="button">Reset counters</button>
+      <label class="speed">Speed
+        <select id="speed">
+          <option value="0.5">slow</option>
+          <option value="1" selected>one day ≈ 48 s</option>
+          <option value="3">fast</option>
+          <option value="10">very fast</option>
+        </select>
+      </label>
+    </div>
+    <div class="control-row">
+      <label class="scrub">Time of day
+        <input id="scrub" type="range" min="0" max="1439" step="1" value="480"
+          aria-label="Scrub time of day, in minutes from midnight">
+      </label>
+    </div>
+    <fieldset class="policies">
+      <legend>Policy — where does the scheduler get its time?</legend>
+      <label><input type="radio" name="policy" value="sundial" checked>
+        <strong>sundial</strong> — shadow + equation-of-time correction,
+        interpolates across cloudy gaps</label>
+      <label><input type="radio" name="policy" value="raw">
+        <strong>sundial_raw</strong> — shadow only, no equation-of-time
+        correction (ablation)</label>
+      <label><input type="radio" name="policy" value="ntp">
+        <strong>ntp</strong> — network clock sync</label>
+      <label><input type="radio" name="policy" value="clock">
+        <strong>clock</strong> — free-running local clock, drifts, never corrected</label>
+    </fieldset>
+    <div class="control-row">
+      <label>Scenario
+        <select id="scenario">
+          <option value="clear" selected>clear — a good day for shadows</option>
+          <option value="cloudy">cloudy — readings come and go</option>
+          <option value="overcast_week">overcast_week — the sun barely shows</option>
+          <option value="clock_drift">clock_drift — the local clock runs fast</option>
+          <option value="ntp_outage">ntp_outage — sync dies mid-morning</option>
+          <option value="high_latitude_winter">high_latitude_winter — short, low sun</option>
+          <option value="equation_of_time_peak">equation_of_time_peak — solar time furthest from clock time</option>
+        </select>
+      </label>
+    </div>
+    <p class="keys">Keyboard: <kbd>Space</kbd> play / pause ·
+      <kbd>←</kbd>/<kbd>→</kbd> scrub ten minutes (<kbd>Shift</kbd> for an hour) ·
+      <kbd>1</kbd>–<kbd>4</kbd> switch policy · <kbd>R</kbd> reset counters.
+      If your system prefers reduced motion, the day starts paused — use
+      <em>Step</em> or the scrubber.</p>
+  </section>
+
+  <section class="panel counters" aria-label="Counters">
+    <h2>How is this policy doing?</h2>
+    <p class="counters-note">Counted over the simulated time elapsed since the
+    last reset. A job is <em>missed</em> when it fires more than five minutes
+    from its target — jobs are scheduled on every hour.</p>
+    <ul class="counter-list">
+      <li><span class="counter-name">Mean absolute error</span>
+        <span class="counter-value" id="counter-error">—</span></li>
+      <li><span class="counter-name">Worst error so far</span>
+        <span class="counter-value" id="counter-worst">—</span></li>
+      <li><span class="counter-name">Availability — a usable reading exists</span>
+        <span class="counter-value" id="counter-availability">—</span></li>
+      <li><span class="counter-name">Missed jobs</span>
+        <span class="counter-value" id="counter-missed">—</span></li>
+      <li><span class="counter-name">Corrections applied</span>
+        <span class="counter-value" id="counter-corrections">—</span></li>
+    </ul>
+    <p class="honest" id="honest-note"></p>
+  </section>
+
+  <section class="panel explain">
+    <h2>What you are watching</h2>
+    <ul>
+      <li><strong>The shadow is the clock.</strong> The gnomon’s shadow sweeps
+      the dial as the sun crosses its arc; its angle gives apparent solar time,
+      read with a little gnomon noise.</li>
+      <li><strong>Clouds are outages.</strong> When cover is thick the shadow
+      vanishes and the sundial policies must interpolate from the last clear
+      reading — error grows the longer the gap lasts. At night there is no
+      reading at all.</li>
+      <li><strong>The equation of time is a seasonal lie.</strong> Earth’s tilt
+      and elliptical orbit push apparent solar time up to about sixteen minutes
+      away from mean clock time. Correcting it is most of what separates
+      <em>sundial</em> from <em>sundial_raw</em>.</li>
+      <li><strong>The baselines have their own failure modes.</strong>
+      <em>ntp</em> is near-perfect until the network dies; <em>clock</em> is
+      always available and quietly, steadily wrong.</li>
+    </ul>
+    <p>Honest limit: no shadow policy beats a working network clock on accuracy.
+    The interesting question is what scheduling by environment costs — and what
+    it buys when the network, or the clock, cannot be trusted.</p>
+  </section>
+</main>
+
+<footer>
+  <p>Sundial Protocol — a research toy, not a time service. Zero external
+  resources: this page runs entirely from three local files.</p>
+</footer>
+
+<noscript><p class="noscript">This demo needs JavaScript to move the sun.
+The model it mirrors is described in CONTRACT.md in the repository.</p></noscript>
+<script src="sundial.js"></script>
+</body>
+</html>
