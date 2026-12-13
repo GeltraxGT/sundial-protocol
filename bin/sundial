@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Sundial Protocol CLI (Slice B).
+
+Usage:
+    bin/sundial demo                 illustrative sample reading (no core needed)
+    bin/sundial bench [--seeds ...]  run benchmark -> bench/results.json
+    bin/sundial sim [--policy P] [--scenario S] [--seed N]
+
+Exit codes: 0 success, 2 usage error / core absent (bench, sim refuse
+without the Slice A core rather than fabricate numbers), 1 runtime error.
+Set SUNDIAL_NO_CORE=1 to simulate a checkout without the core (tests).
+"""
+import argparse
+import json
+import math
+import os
+import sys
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Append so an explicit PYTHONPATH (e.g. a test's fake core) wins over
+# the in-repo packages.
+sys.path.append(os.path.join(REPO_ROOT, "bench"))
+sys.path.append(REPO_ROOT)
+
+POLICIES = ["sundial", "sundial_raw", "ntp", "clock"]
+SCENARIOS = [
+    "clear",
+    "cloudy",
+    "overcast_week",
+    "clock_drift",
+    "ntp_outage",
+    "high_latitude_winter",
+    "equation_of_time_peak",
+]
+
+
+def _load_bench():
+    import bench as bench_module  # bench/bench.py
+
+    return bench_module
+
+
+def _equation_of_time_min(day_of_year):
+    """SPEC.md section 4 approximation, minutes (apparent - mean)."""
+    b = 2 * math.pi * (day_of_year - 81) / 364
+    return 9.87 * math.sin(2 * b) - 7.53 * math.cos(b) - 1.5 * math.sin(b)
+
+
+def cmd_demo(_args):
+    """Print one illustrative sample reading. Works without the core.
+
+    If the core is present, also run one real simulation. The sample
+    below is arithmetic from SPEC.md, labelled illustrative; it is not a
+    benchmark result.
+    """
+    day = 307  # early November, near the +16 min equation-of-time peak
+    eot = _equation_of_time_min(day)
+    print("Sundial Protocol - demo (research toy / simulation, see SPEC.md)")
+    print()
+    print("Illustrative sample reading (SPEC.md arithmetic, not measured):")
+    print(f"  day of year                 : {day}")
+    print(f"  equation of time            : {eot:+.1f} min "
+          "(apparent solar time minus mean time)")
+    print("  shadow says apparent solar  : 12:00 (solar noon)")
+    mean_noon_min = 12 * 60 - eot
+    hh, mm = divmod(int(round(mean_noon_min)), 60)
+    print(f"  corrected mean time         : {hh:02d}:{mm:02d} "
+          "(before longitude / time-zone correction)")
+    print("  sundial_raw would report    : 12:00 "
+          f"(wrong by {abs(eot):.0f} min - that is the ablation)")
+    print()
+    try:
+        bench_module = _load_bench()
+        run_simulation, _module = bench_module.load_core()
+    except Exception:
+        print("Core simulation (Slice A) not present in this checkout, so "
+              "no simulated run to show.")
+        print("`bin/sundial bench` and `bin/sundial sim` refuse (exit 2) "
+              "until the core lands; they never fabricate results.")
+        return 0
+    result = bench_module.call_core(run_simulation, "sundial", "clear", 1)
+    print("Core present - one real run: policy=sundial scenario=clear seed=1")
+    print(json.dumps(result, indent=2, sort_keys=True, default=str))
+    return 0
+
+
+def cmd_bench(args):
+    bench_module = _load_bench()
+    argv = []
+    if args.seeds:
+        argv += ["--seeds", args.seeds]
+    if args.output:
+        argv += ["--output", args.output]
+    return bench_module.main(argv)
+
+
+def cmd_sim(args):
+    bench_module = _load_bench()
+    try:
+        run_simulation, _module = bench_module.load_core()
+    except bench_module.CoreAbsent as exc:
+        print(f"sundial sim: refusing to run: {exc}", file=sys.stderr)
+        return 2
+    try:
+        result = bench_module.call_core(
+            run_simulation, args.policy, args.scenario, args.seed)
+    except Exception as exc:
+        print(f"sundial sim: failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(
+        {"policy": args.policy, "scenario": args.scenario,
+         "seed": args.seed, "result": result},
+        indent=2, sort_keys=True, default=str))
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="sundial",
+        description="Sundial Protocol: time from shadows (research toy / "
+                    "simulation). Exit codes: 0 ok, 2 usage error or core "
+                    "absent, 1 runtime error.",
+    )
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    sub.add_parser(
+        "demo",
+        help="print an illustrative sample reading (works without core)",
+    )
+
+    p_bench = sub.add_parser(
+        "bench",
+        help="run all policies x scenarios x seeds -> bench/results.json "
+             "(refuses, exit 2, without the core)",
+    )
+    p_bench.add_argument("--seeds", default=None,
+                         help="comma-separated seeds")
+    p_bench.add_argument("--output", default=None,
+                         help="results path (default bench/results.json)")
+
+    p_sim = sub.add_parser(
+        "sim",
+        help="run one policy/scenario/seed (refuses, exit 2, without core)",
+    )
+    p_sim.add_argument("--policy", default="sundial", choices=POLICIES)
+    p_sim.add_argument("--scenario", default="clear", choices=SCENARIOS)
+    p_sim.add_argument("--seed", default=1, type=int)
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "command", None):
+        parser.print_usage(sys.stderr)
+        return 2
+    handler = {"demo": cmd_demo, "bench": cmd_bench, "sim": cmd_sim}[args.command]
+    try:
+        return handler(args)
+    except Exception as exc:  # unexpected runtime failure
+        print(f"sundial: failed: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
